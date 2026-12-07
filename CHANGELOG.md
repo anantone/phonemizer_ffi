@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0 - 2026-12-07
+
+Aligned with the phonemizer gem where that gem was right (tracked while aligning phonemizer on this one).
+
+### Breaking changes
+
+`espeak_raw` is unaffected, and so is `Phonemizer.phonemize` without `phone_sep` on text without punctuation: byte-identical output on French, English and German lines and words. On a fixed sample of 836 analyses, the results of the scansion and claudel gems change in 34: 48 lines that scansion cannot align, where a punctuation mark used to hide a word boundary, now have the vowels on either side of it counted as separate syllables.
+
+- Spaces next to punctuation are kept, as `word_sep`, as in the phonemizer gem: `"həloʊ, wɜːld"` for `hello, world` (was `"həloʊ,wɜːld"`), `"bɔ̃ʒuʁ, kɔmɑ̃ sa va ?"` (was `"bɔ̃ʒuʁ,kɔmɑ̃ sa va?"`); the whitespace around the whole text is dropped. A language tag removed from between two spaces no longer leaves the separator doubled (`"vi fi"`, was `"vi  fi"`). The output is now the phonemizer gem's, punctuation included, with or without `phone_sep`, as long as `strip_stress` is on.
+- With `phone_sep`, no separator left at the edge of a word: the liaison hyphen is dropped with the stress marks (`"d-ə"` for « de », was `"d-ə-"`), and so is an empty phone at a word's edge (`"w-i"` for « oui », was `"-w-i"`). With the `\x01` sentinel between phones, a `-` in espeak-ng's output can only be its liaison marker; the old comment saying otherwise was wrong. Words now come out as in the phonemizer gem in separator mode too.
+- Refused with `ArgumentError` instead of being used silently: a `nil` or empty `language` (it phonemized with espeak-ng's default English voice), a NUL byte in the text (libespeak-ng stopped reading there), bytes that are not UTF-8.
+- Internal constants are now private (`private_constant`): `IPA_CACHE`, `ESPEAK_LOCK`, `PUNCT`, `LANG_SWITCH`, `LANGUAGE_SWITCH_MODES`, `MAX_CLAUSES` and the libespeak-ng bindings, `LibEspeak`. The public ones are `VERSION`, `Error`, `DEFAULT_LANGUAGE`, `DEFAULT_WORKERS` and `MAX_CACHE_SIZE`, as in the phonemizer gem.
+
+### Fixes
+
+- Text in another encoding (ISO-8859-1…) is converted to UTF-8, and US-ASCII or binary strings (files read under `LANG=C`, binary reads) are read as UTF-8 bytes; they raised `Encoding::CompatibilityError`.
+- Executable: outside a UTF-8 locale, stdin and arguments crashed with a backtrace (`invalid byte sequence in US-ASCII`); they are now read as UTF-8. A file that is not UTF-8 is reported by the number of its first bad line, and bad text is reported on stderr with exit status 1, without a backtrace.
+
+### Changes
+
+- README: output parity with the phonemizer gem measured again (the paragraph predated phonemizer 0.5.3): identical, punctuation included, stress marks aside; sections on text encoding and constants.
+- Minimum Ruby is now 3.3 (was 3.1). Ruby 3.1 and 3.2 are end-of-life and the suite was only run on Ruby 3.4 and 4.0; it now runs on 3.3, 3.4 and 4.0 with the same results. Version 0.1.4 stays installable on Ruby 3.1 and 3.2.
+- `rake other_rubies`: runs the specs under the other rbenv Rubies the gemspec accepts (the newest of each minor version) and fails when the gemspec's minimum Ruby is not installed. For use before a release, after the specs under the current Ruby.
+
 ## 0.1.4 - 2026-11-26
 
 ### Breaking changes

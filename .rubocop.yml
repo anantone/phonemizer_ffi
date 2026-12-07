@@ -1,5 +1,5 @@
 AllCops:
-  TargetRubyVersion: 3.1
+  TargetRubyVersion: 3.3
   NewCops: enable
   SuggestExtensions: false
 
@@ -10,9 +10,10 @@ Metrics/BlockLength:
   Exclude: ['spec/**/*', '*.gemspec']
 
 # The library is deliberately a single file (it can be vendored and run
-# standalone), and the CLI's option parser is one long declarative block.
+# standalone): API, pipeline, input checks and CLI; the CLI's option parser
+# is one long declarative block.
 Metrics/ModuleLength:
-  Max: 220
+  Max: 240
 Metrics/MethodLength:
   Max: 25
 Metrics/AbcSize:

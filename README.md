@@ -28,19 +28,19 @@ phonemizer_ffi (FFI, in-process):          0.02 s    # ~40x faster
 
 The CLI wrapper pays a fork+exec+pipe round-trip per word (~1–2 ms each); the FFI backend pays a single in-process function call (microseconds). Process-spawn overhead — not phonemization itself — dominates the CLI gem's runtime, so on a 250k-word lexicon the difference is minutes vs. seconds.
 
-**Output parity:** on the same 500-word sample, `phonemizer_ffi` produces byte-identical output to `phonemizer` in the default contiguous mode (`phone_sep: ""`). In sep mode the only possible difference is a word boundary being spaced once instead of twice around liaison hyphens — an inherent espeak-ng `--sep` limitation, documented in the comments of `lib/phonemizer_ffi.rb`.
+**Output parity** (espeak-ng 1.52, against `phonemizer` 1.0.0): the output is byte-identical, punctuation and the spaces next to it included, with or without `phone_sep`, as long as `strip_stress` is on (the default); so is `espeak_raw`, stress marks aside. With `strip_stress: false`, stress marks can differ: espeak-ng's CLI stresses a lone monosyllable (`"dˈə-"`) where its library does not (`"də-"`).
 
 Trade-offs:
 
 - You need the espeak-ng **shared library and data**, not just the CLI binary (`apt install libespeak-ng-dev`, or `brew install espeak-ng` on macOS — see below).
-- Unlike the CLI gem, this one **is thread-safe** (libespeak-ng keeps global voice state, so all calls into it are serialized through an internal process-wide mutex — see Thread Safety below); the price is that transcriptions never run in parallel. There is no worker pool to tune — one process is usually faster than the CLI's parallel spawns anyway.
+- This gem **is thread-safe** (libespeak-ng keeps global voice state, so all calls into it are serialized through an internal process-wide mutex — see Thread Safety below), like the CLI gem since its 1.0.0; the price is that transcriptions never run in parallel. There is no worker pool to tune — one process is usually faster than the CLI's parallel spawns anyway.
 - Do not load both gems in the same process: both define the `Phonemizer` module on purpose (drop-in replacement) and their constants would clash.
 
 
 Requirements
 ----------------------------------------------------------------
 
-- Ruby 3.1+
+- Ruby 3.3+
 - The `ffi` gem (declared as a runtime dependency of this gem)
 - The **espeak-ng shared library** and its data:
   ```bash
@@ -123,6 +123,21 @@ Phonemizer.phonemize("le célèbre Schwarzenegger", language: "fr-fr", language_
 # => "lə selɛbʁ (en)ʃwɔːzənɛɡə(fr)"
 ```
 
+Bad options raise `ArgumentError`: an empty or `nil` `language` (espeak-ng would silently use its default voice), a `language_switch` other than `:remove` or `:keep`. `nil` separators count as empty ones, and a Symbol language as its name.
+
+
+Text encoding
+----------------------------------------------------------------
+
+Text is read as UTF-8, whatever the system's locale (the same rules as the `phonemizer` gem):
+
+- strings in another encoding (ISO-8859-1…) are converted to UTF-8;
+- US-ASCII and binary strings are read as UTF-8 bytes (a file read under `LANG=C` comes out as US-ASCII);
+- bytes that are not UTF-8, and the NUL byte (at which libespeak-ng would stop reading), raise `ArgumentError`;
+- `nil` and other objects in a word list are read through `to_s`.
+
+The output is always UTF-8.
+
 
 Command line
 ----------------------------------------------------------------
@@ -137,7 +152,7 @@ phonemize_ffi -l fr-fr words.txt > words.ipa         # a single argument naming 
 cat words.txt | phonemize_ffi -l fr-fr > words.ipa   # stdin batch mode
 ```
 
-A single argument is read as a file only if it names an existing regular file; use `-f` to be explicit, or quote/combine words to force text. Errors (unknown voice, missing file, bad option) are printed on stderr with exit status 1.
+A single argument is read as a file only if it names an existing regular file; use `-f` to be explicit, or quote/combine words to force text. Files and stdin are read as UTF-8 whatever the locale, and a line that is not UTF-8 is reported by its number. Errors (unknown voice, missing file, bad option, bad text) are printed on stderr with exit status 1, without a backtrace.
 
 ```bash
 phonemize_ffi --help
@@ -163,11 +178,11 @@ The library file also runs standalone (`ruby lib/phonemizer_ffi.rb ...`), so it 
 Punctuation
 ----------------------------------------------------------------
 
-Punctuation is preserved verbatim and never sent to espeak, so whole sentences pass through cleanly:
+Punctuation is preserved verbatim and never sent to espeak, and the spaces next to it come back as `word_sep` (the spaces around the whole text are dropped), so whole sentences pass through cleanly:
 
 ```ruby
 Phonemizer.phonemize("Bonjour, comment ça va ?", language: "fr-fr")
-# => "bɔ̃ʒuʁ,kɔmɑ̃ sa va?"
+# => "bɔ̃ʒuʁ, kɔmɑ̃ sa va ?"
 ```
 
 Apostrophes are kept inside the word on purpose, so elisions stay intact and liaison consonants aren't lost:
@@ -201,7 +216,7 @@ How it works
 Thread Safety
 ----------------------------------------------------------------
 
-This gem **is thread-safe**: libespeak-ng keeps global voice state (the selected voice), so every call into the library — initialization, voice selection, transcription — and every cache access is serialized through a process-wide mutex (`ESPEAK_LOCK`). You can call `Phonemizer.phonemize` from multiple threads; the transcriptions are simply serialized, never run in parallel, and each thread's results are identical to a single-threaded call:
+This gem **is thread-safe**: libespeak-ng keeps global voice state (the selected voice), so every call into the library — initialization, voice selection, transcription — and every cache access is serialized through an internal process-wide mutex. You can call `Phonemizer.phonemize` from multiple threads; the transcriptions are simply serialized, never run in parallel, and each thread's results are identical to a single-threaded call:
 
 ```ruby
 words = File.readlines("lexique.txt", chomp: true)
@@ -226,11 +241,11 @@ Phonemize text to IPA. Returns a String for String input, Array for Array input.
 - `language_switch` — `:remove` or `:keep` for inline language tags (default: `:remove`)
 - `workers` — accepted for drop-in compatibility with the `phonemizer` gem, **ignored** (in-process backend; espeak calls are serialized through an internal mutex — see Thread Safety)
 
-Raises `ArgumentError` for an unknown `language_switch`, and `Phonemizer::Error` when espeak-ng fails (e.g. a voice that cannot be selected).
+Raises `ArgumentError` for a bad option or text (see [Options](#options) and [Text encoding](#text-encoding)), and `Phonemizer::Error` when espeak-ng fails (e.g. a voice that cannot be selected).
 
 ### `Phonemizer.espeak_raw(text, language, phone_sep: nil)`
 
-Low-level: transcribe one utterance via libespeak-ng directly. Returns the raw IPA output string (stress marks, liaison hyphens and language tags intact).
+Low-level: transcribe one utterance via libespeak-ng directly, uncached. Returns the raw IPA output string (stress marks, liaison hyphens and language tags intact), its clauses joined with a space. Raises like `phonemize`.
 
 **Arguments:**
 - `text` — text to phonemize
@@ -245,6 +260,10 @@ Clear the internal phonemization cache. Returns `nil`.
 
 Command-line entry point used by the `phonemize_ffi` executable.
 
+### Constants
+
+`Phonemizer::VERSION`, `Phonemizer::Error` (see above), `Phonemizer::DEFAULT_LANGUAGE` (`"en-us"`), `Phonemizer::DEFAULT_WORKERS` (1, kept for compatibility: there is no worker pool) and `Phonemizer::MAX_CACHE_SIZE` (50,000), as in the phonemizer gem. The gem's other constants, the libespeak-ng bindings included, are private.
+
 
 Development
 ----------------------------------------------------------------
@@ -254,6 +273,7 @@ bundle install
 bundle exec rake      # specs + rubocop
 bundle exec rspec     # specs only
 bundle exec rake yard # docs into doc/
+bundle exec rake other_rubies # before a release: specs under the other installed Rubies (rbenv)
 ```
 
 The integration specs are skipped automatically when libespeak-ng cannot be loaded in-process; the unit specs are deterministic and need no espeak at all.

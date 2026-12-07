@@ -18,7 +18,7 @@ Gem::Specification.new do |spec|
                        'magnitude faster on large batches, with caching.'
   spec.homepage      = 'https://github.com/anantone/phonemizer_ffi'
   spec.license       = 'MIT'
-  spec.required_ruby_version = '>= 3.1'
+  spec.required_ruby_version = '>= 3.3'
 
   # Metadata read notably by rubydoc.info (which builds the docs with YARD
   # from the source repo) and by rubygems.org.

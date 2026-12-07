@@ -27,7 +27,7 @@ def ffi_backend_available?
   return @ffi_backend_available if defined?(@ffi_backend_available)
 
   @ffi_backend_available = begin
-    Phonemizer::LibEspeak.init!
+    Phonemizer.const_get(:LibEspeak).init!
   rescue StandardError
     false
   end

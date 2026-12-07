@@ -18,7 +18,10 @@ require_relative 'phonemizer_ffi/version'
 #   ENV["PHONEMIZER_ESPEAK_LIB"] =
 #     %x(brew --prefix espeak-ng).strip + "/lib/libespeak-ng.dylib"
 #
-# Requires Ruby >= 3.1 (shorthand hash syntax in method calls).
+# Requires Ruby >= 3.3.
+#
+# Text is UTF-8: input strings are read as UTF-8 whatever the locale (see
+# #utf8) and the library's output is read as UTF-8 too.
 #
 # Thread safety: libespeak-ng keeps global state (selected voice), so all
 # calls into it, and every access to the transcription cache, are
@@ -44,10 +47,11 @@ require_relative 'phonemizer_ffi/version'
 #   single pass without collision risk; espeak_raw, on the other hand,
 #   passes single-byte separators through as-is, like --sep.
 #
-#   Known parity gap with the phonemizer gem in sep mode: around a liaison
-#   hyphen, the CLI's --sep output can space a word boundary twice where
-#   this backend spaces it once. Contiguous mode (phone_sep: "") is
-#   byte-identical.
+#   Parity with the phonemizer gem (espeak-ng 1.52): the output is the same,
+#   punctuation and the spaces next to it included, with or without
+#   phone_sep, as long as strip_stress is on (the default). With
+#   strip_stress: false, espeak-ng's CLI stresses a lone monosyllable
+#   ("dˈə-") where its library does not ("də-").
 module Phonemizer
   module_function
 
@@ -177,7 +181,8 @@ module Phonemizer
 
   # ---------------------------------------------------------------- public API
 
-  # Input: a String (one utterance) or an Array of words.
+  # Input: a String (one utterance) or an Array of words; nil and other
+  # objects are read through to_s.
   # Returns a String (or an Array of Strings, matching the input shape).
   #
   # Options:
@@ -188,12 +193,14 @@ module Phonemizer
   #   language_switch: :remove (default) or :keep
   #   workers:         accepted, ignored (API compatibility)
   #
-  # Raises ArgumentError for an unknown language_switch, Phonemizer::Error
-  # when espeak-ng fails (e.g. unknown voice).
+  # Raises ArgumentError for an empty language, an unknown language_switch,
+  # text that is not UTF-8 or holds a NUL byte; Phonemizer::Error when
+  # espeak-ng fails (e.g. unknown voice).
   def phonemize(words, language: DEFAULT_LANGUAGE, phone_sep: '',
                 word_sep: ' ', strip_stress: true, language_switch: :remove,
                 workers: nil) # rubocop:disable Lint/UnusedMethodArgument
     validate_language_switch!(language_switch)
+    language = voice(language)
     phone_sep = phone_sep.to_s
     word_sep = word_sep.to_s
 
@@ -218,10 +225,9 @@ module Phonemizer
   # caching it would double the memory footprint for rarely-repeated calls.
   def espeak_raw(text, language, phone_sep: nil)
     sep = phone_sep.to_s
+    text = utf8(text)
 
-    with_voice(language) do
-      text = text.to_s
-
+    with_voice(voice(language)) do
       if sep.empty?
         transcribe_piece(text, LibEspeak::PHONEME_IPA)
       elsif sep.bytesize == 1
@@ -241,9 +247,11 @@ module Phonemizer
   # each word back together from a batch-local piece -> IPA map.
   def phonemize_batch(words, language:, phone_sep:, word_sep:,
                       strip_stress:, language_switch:)
-    words = words.map(&:to_s)
+    words = words.map { |w| utf8(w) }
     chunks_by_word = words.uniq.to_h { |w| [w, split_punctuation(w)] }
-    pieces = chunks_by_word.values.flatten.uniq.grep_v(PUNCT)
+    # Pieces are transcribed stripped: the whitespace around a piece (the
+    # space in "hello, world") comes back as word_sep in #stitch.
+    pieces = chunks_by_word.values.flatten.grep_v(PUNCT).map(&:strip).reject(&:empty?).uniq
     ipa_map = transcribe_pieces(pieces, language, LibEspeak.phonememode(phone_sep))
 
     words.map do |w|
@@ -281,51 +289,60 @@ module Phonemizer
     end
   end
 
-  # utterance -> [word, punct, word, punct, ...]
+  # utterance -> [piece, punct, piece, punct, ...]. The whitespace around
+  # the whole utterance is dropped; the whitespace next to punctuation stays
+  # in the pieces, for #stitch.
   def split_punctuation(word)
-    word.split(PUNCT).reject(&:empty?)
+    word.strip.split(PUNCT).reject(&:empty?)
   end
 
   # Reassemble one utterance from its pre-split chunks, using ipa_map
-  # (piece -> raw IPA) for the non-punctuation chunks.
+  # (stripped piece -> raw IPA) for the non-punctuation chunks. Whitespace
+  # around a piece, a word boundary next to punctuation, becomes word_sep.
   def stitch(parts, ipa_map, phone_sep:, word_sep:, strip_stress:,
              language_switch:)
     parts.map do |part|
-      next part if PUNCT.match?(part)
+      next part if PUNCT.match?(part) # punctuation: verbatim
 
-      raw = ipa_map.fetch(part) { raise Error, "internal: no transcription for #{part.inspect}" }
-      post_process(raw, phone_sep:, word_sep:, strip_stress:, language_switch:)
+      core = part.strip
+      next word_sep if core.empty? # whitespace between two punctuation runs
+
+      raw = ipa_map.fetch(core) { raise Error, "internal: no transcription for #{core.inspect}" }
+      lead = part.match?(/\A\s/) ? word_sep : ''
+      trail = part.match?(/\s\z/) ? word_sep : ''
+      lead + post_process(raw, phone_sep:, word_sep:, strip_stress:, language_switch:) + trail
     end.join
   end
 
-  # Applies all formatting transformations to a raw IPA string.
+  # Applies all formatting transformations to a raw IPA string. With
+  # strip_stress, the "-" espeak-ng emits as a liaison marker (e.g.
+  # "les amis" -> "le-z ami") is dropped with the stress marks, in both
+  # modes: a user-chosen "-" phone separator is only inserted afterwards.
   def post_process(ipa, phone_sep:, word_sep:, strip_stress:, language_switch:)
     ipa = ipa.gsub(LANG_SWITCH, '') if language_switch == :remove
 
-    if strip_stress
-      ipa = ipa.delete('ˈˌ')
-      # Liaison hyphens only appear in contiguous mode (no phone_sep).
-      # In sep mode the user's phone_sep might legitimately be "-",
-      # so we must not delete hyphens there.
-      ipa = ipa.delete('-') if phone_sep.empty?
+    if phone_sep.empty?
+      # Contiguous mode: whitespace separates words. Working on tokens keeps
+      # a removed language tag from leaving a doubled separator.
+      words = ipa.split
+      words = words.map { |word| word.delete('ˈˌ-') } if strip_stress
+      words.reject(&:empty?).join(word_sep)
+    else
+      join_phones(ipa, phone_sep:, word_sep:, strip_stress:)
     end
-
-    substitute_separators(ipa, phone_sep:, word_sep:)
   end
 
-  # Replaces the sentinel (\x01) and word-boundary spaces with user separators.
-  # Single-pass gsub so phone_sep and word_sep can contain any characters
-  # (including spaces or the other separator) without collision.
-  def substitute_separators(ipa, phone_sep:, word_sep:)
-    if phone_sep.empty?
-      # Contiguous mode: a plain space is a word boundary
-      ipa.gsub(' ', word_sep)
-    else
-      # Sep mode: \x01 = phone boundary, space = word boundary
-      ipa.gsub(/[\x01 ]/) do |ch|
-        ch == LibEspeak::SEP_CHAR ? phone_sep : word_sep
-      end
-    end
+  # Sep mode: the \x01 sentinel separates phones and a space separates
+  # words. Works on tokens, so phone_sep and word_sep can contain any
+  # characters without collision, and a phone or word left empty (a removed
+  # mark or tag, a sentinel at a word's edge) leaves no separator behind.
+  def join_phones(ipa, phone_sep:, word_sep:, strip_stress:)
+    ipa.split.filter_map do |word|
+      phones = word.split(LibEspeak::SEP_CHAR)
+      phones = phones.map { |phone| phone.delete('ˈˌ-') } if strip_stress
+      phones = phones.reject(&:empty?)
+      phones.join(phone_sep) unless phones.empty?
+    end.join(word_sep)
   end
 
   # Voice selection: mirrors the espeak-ng CLI. SetVoiceByName first,
@@ -381,7 +398,37 @@ module Phonemizer
     clauses.join(' ').strip.force_encoding(Encoding::UTF_8)
   end
 
-  # ---------------------------------------------------------------- validation
+  # ---------------------------------------------------------------- input
+
+  # Text as UTF-8: nil and other objects through to_s; US-ASCII and binary
+  # strings, which say nothing of the characters beyond ASCII (files read
+  # under LANG=C, binary reads), are read as UTF-8 bytes; strings in another
+  # encoding are converted. Raises ArgumentError for bytes that are not
+  # UTF-8 and for a NUL byte, at which espeak-ng would stop reading.
+  # (The same as in the phonemizer gem.)
+  def utf8(text)
+    text = text.to_s
+    text = case text.encoding
+           when Encoding::UTF_8 then text
+           when Encoding::US_ASCII, Encoding::BINARY then String.new(text, encoding: Encoding::UTF_8)
+           else text.encode(Encoding::UTF_8)
+           end
+    raise ArgumentError, "text is not valid UTF-8: #{text.b.inspect[0, 60]}" unless text.valid_encoding?
+    raise ArgumentError, "text contains a NUL byte: #{text.inspect[0, 60]}" if text.include?("\0")
+
+    text
+  rescue EncodingError => e
+    raise ArgumentError, "text cannot be converted to UTF-8 (#{e.message})"
+  end
+
+  # The espeak-ng voice name: a String or a Symbol, never empty (espeak-ng
+  # would silently use its default voice).
+  def voice(language)
+    name = language.to_s
+    return name unless name.strip.empty?
+
+    raise ArgumentError, "language must name an espeak-ng voice, got #{language.inspect}"
+  end
 
   def validate_language_switch!(language_switch)
     return if LANGUAGE_SWITCH_MODES.include?(language_switch)
@@ -395,8 +442,9 @@ module Phonemizer
   # Command-line entry point used by the phonemize_ffi executable.
   # Input, in order of precedence: --file PATH; a single argument naming an
   # existing regular file; text arguments (joined as one utterance); stdin
-  # (one utterance per line) when it is not a TTY. Errors are reported on
-  # stderr with exit status 1, without a backtrace.
+  # (one utterance per line) when it is not a TTY. Files and stdin are read
+  # as UTF-8 whatever the locale. Errors are reported on stderr with exit
+  # status 1, without a backtrace.
   def main(argv = ARGV)
     options = {
       language: DEFAULT_LANGUAGE,
@@ -409,26 +457,40 @@ module Phonemizer
     parser = cli_parser(options) { |path| file = path }
     parser.parse!(argv)
 
-    if file
-      cli_batch(File.read(file, encoding: Encoding::UTF_8), options)
-    elsif argv.empty? && !$stdin.tty?
-      cli_batch($stdin.read, options)
+    if (text = cli_input(argv, file))
+      cli_batch(text, options)
     elsif argv.empty?
       warn parser
       exit 1
-    elsif argv.size == 1 && File.file?(argv[0])
-      cli_batch(File.read(argv[0], encoding: Encoding::UTF_8), options)
     else
       puts phonemize(argv.join(' '), **options)
     end
-  rescue OptionParser::ParseError, Error, SystemCallError => e
+  rescue OptionParser::ParseError, Error, ArgumentError, EncodingError, SystemCallError => e
     warn "#{File.basename($PROGRAM_NAME)}: #{e.message}"
     exit 1
   end
 
+  # The text to read line by line, as UTF-8: the --file, stdin when it is
+  # not a terminal, or a single argument naming an existing regular file.
+  # nil otherwise (text arguments, or nothing to read).
+  def cli_input(argv, file)
+    if file
+      File.read(file, encoding: Encoding::UTF_8)
+    elsif argv.empty?
+      $stdin.read.force_encoding(Encoding::UTF_8) unless $stdin.tty?
+    elsif argv.size == 1 && File.file?(argv[0])
+      File.read(argv[0], encoding: Encoding::UTF_8)
+    end
+  end
+
   # Phonemizes text line by line (blank lines skipped, lines stripped).
+  # A line that is not UTF-8 is refused with its number.
   def cli_batch(text, options)
-    lines = text.lines.map(&:strip).reject(&:empty?)
+    lines = text.lines
+    bad = lines.index { |line| !line.valid_encoding? }
+    raise ArgumentError, "line #{bad + 1} is not valid UTF-8" if bad
+
+    lines = lines.map(&:strip).reject(&:empty?)
     phonemize(lines, **options).each { |line| puts line } unless lines.empty?
   end
 
@@ -460,10 +522,14 @@ module Phonemizer
   end
 
   # Internals: callable from inside the module, not part of the public API.
+  # The public constants are VERSION, Error, DEFAULT_LANGUAGE, DEFAULT_WORKERS
+  # and MAX_CACHE_SIZE, as in the phonemizer gem.
   private_class_method :phonemize_batch, :transcribe_pieces, :split_punctuation,
-                       :stitch, :post_process, :substitute_separators,
+                       :stitch, :post_process, :join_phones,
                        :select_voice, :with_voice, :transcribe_piece,
-                       :validate_language_switch!, :cli_batch, :cli_parser
+                       :utf8, :voice, :validate_language_switch!, :cli_input, :cli_batch, :cli_parser
+  private_constant :LANG_SWITCH, :PUNCT, :LANGUAGE_SWITCH_MODES, :IPA_CACHE, :MAX_CLAUSES, :ESPEAK_LOCK,
+                   :LibEspeak
 end
 
 # Executable mode guard: only runs when this file is invoked directly.

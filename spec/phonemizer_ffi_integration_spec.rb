@@ -55,9 +55,9 @@ RSpec.describe 'Phonemizer FFI integration', skip: !ffi_backend_available? &&
       end
     end
 
-    it 'preserves punctuation verbatim' do
-      result = Phonemizer.phonemize('bonjour, salut', language: 'fr-fr')
-      expect(result).to include(',')
+    it 'preserves punctuation verbatim, and the spaces next to it' do
+      expect(Phonemizer.phonemize('bonjour, salut !', language: 'fr-fr')).to eq('bɔ̃ʒuʁ, saly !')
+      expect(Phonemizer.phonemize('hello, world')).to eq('həloʊ, wɜːld')
     end
 
     it 'keeps apostrophes inside the word (no split, liaison preserved)' do
@@ -101,6 +101,23 @@ RSpec.describe 'Phonemizer FFI integration', skip: !ffi_backend_available? &&
       result = Phonemizer.phonemize('tableau', language: 'fr-fr')
       expect(result).not_to include('ˈ')
       expect(result).not_to include('ˌ')
+    end
+
+    it 'leaves no liaison hyphen and no separator at a word’s edge with phone_sep' do
+      # the phonemizer gem gives the same: d-ə, w-i, l|e|z a|m|i
+      expect(Phonemizer.phonemize(%w[de oui], language: 'fr-fr', phone_sep: '-')).to eq(%w[d-ə w-i])
+      expect(Phonemizer.phonemize('les amis', language: 'fr-fr', phone_sep: '|')).to eq('l|e|z a|m|i')
+    end
+
+    it 'gives the same result outside a UTF-8 locale (LANG=C)' do
+      # ASCII only: under LANG=C the script itself is read as US-ASCII
+      script = 'require "phonemizer_ffi"; coeur = "c" + [0x153].pack("U") + "ur"; ' \
+               'puts Encoding.default_external, Phonemizer.phonemize(["chat", coeur], language: "fr-fr")'
+      out, err, st = Open3.capture3({ 'LC_ALL' => 'C', 'LANG' => 'C' }, RbConfig.ruby,
+                                    '-I', File.expand_path('../lib', __dir__), '-e', script)
+      expect(st).to be_success, err
+      expect(String.new(out, encoding: Encoding::UTF_8).lines(chomp: true))
+        .to eq(['US-ASCII', *Phonemizer.phonemize(%w[chat cœur], language: 'fr-fr')])
     end
   end
 
@@ -217,6 +234,34 @@ RSpec.describe 'Phonemizer FFI integration', skip: !ffi_backend_available? &&
       _out, err, st = Open3.capture3(RbConfig.ruby, bin, '--bogus')
       expect(st.exitstatus).to eq(1)
       expect(err).to include('invalid option')
+    end
+
+    it 'reports a line that is not UTF-8 by its number, no backtrace' do
+      require 'tempfile'
+      Tempfile.create(%w[words .txt]) do |f|
+        f.binmode
+        f.write("chat\ncaf\xE9\n".b)
+        f.flush
+        _out, err, st = Open3.capture3(RbConfig.ruby, bin, '-l', 'fr-fr', f.path)
+        expect(st.exitstatus).to eq(1)
+        expect(err).to include('line 2 is not valid UTF-8')
+        expect(err).not_to include('.rb:')
+      end
+    end
+
+    it 'reads files, stdin and arguments as UTF-8 outside a UTF-8 locale (LANG=C)' do
+      require 'tempfile'
+      locale_c = { 'LC_ALL' => 'C', 'LANG' => 'C' }
+      Tempfile.create(%w[words .txt]) do |f|
+        f.write("cœur\n")
+        f.flush
+        [Open3.capture3(locale_c, RbConfig.ruby, bin, '-l', 'fr-fr', f.path),
+         Open3.capture3(locale_c, RbConfig.ruby, bin, '-l', 'fr-fr', stdin_data: "cœur\n"),
+         Open3.capture3(locale_c, RbConfig.ruby, bin, '-l', 'fr-fr', 'cœur')].each do |out, err, st|
+          expect(st).to be_success, err
+          expect(out.b).to eq("kœʁ\n".b)
+        end
+      end
     end
   end
 end
