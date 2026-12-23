@@ -80,6 +80,34 @@ RSpec.describe Phonemizer do
     it 'drops the whitespace around the utterance, not the whitespace next to punctuation' do
       expect(described_class.send(:split_punctuation, '  bonjour, comment ')).to eq(['bonjour', ',', ' comment'])
     end
+
+    it 'keeps a decimal mark, % and $ with their number' do
+      ['3,14', '1,234.56', '12 %', "12\u00A0%", '12%', '$5.50', '5 $'].each do |text|
+        expect(described_class.send(:split_punctuation, text)).to eq([text])
+      end
+      expect(described_class.send(:split_punctuation, '(12 %).')).to eq(['(', '12 %', ').'])
+    end
+
+    it 'cuts at these marks elsewhere, and at the other symbols' do
+      expect(described_class.send(:split_punctuation, '12, 13.')).to eq(['12', ',', ' 13', '.'])
+      expect(described_class.send(:split_punctuation, 'le % de')).to eq(['le ', '%', ' de'])
+      expect(described_class.send(:split_punctuation, '1914-1918')).to eq(%w[1914 - 1918])
+      expect(described_class.send(:split_punctuation, '2+2=4')).to eq(%w[2 + 2 = 4])
+    end
+
+    it 'cuts at hyphens, or keeps those between two letters with :join' do
+      expect(described_class.send(:split_punctuation, 'peut-être')).to eq(%w[peut - être])
+      expect(described_class.send(:split_punctuation, 'peut-être', :join)).to eq(['peut-être'])
+      expect(described_class.send(:split_punctuation, '1914-1918 - a--b', :join))
+        .to eq(['1914', '-', '1918 ', '-', ' a', '--', 'b'])
+    end
+
+    it 'still cuts with :join after s, x or z before a vowel or an h (no liaison: arcs-en-ciel)' do
+      expect(described_class.send(:split_punctuation, 'arcs-en-ciel', :join)).to eq(%w[arcs - en-ciel])
+      expect(described_class.send(:split_punctuation, 'PORCS-ÉPICS', :join)).to eq(%w[PORCS - ÉPICS])
+      expect(described_class.send(:split_punctuation, 'gentils-hommes', :join)).to eq(%w[gentils - hommes])
+      expect(described_class.send(:split_punctuation, 'as-tu', :join)).to eq(['as-tu'])
+    end
   end
 
   describe '.stitch' do
@@ -244,6 +272,10 @@ RSpec.describe Phonemizer do
     it 'rejects an unknown language_switch' do
       expect { described_class.phonemize('manger', language_switch: :bogus) }
         .to raise_error(ArgumentError, /language_switch/)
+    end
+
+    it 'rejects an unknown hyphens mode' do
+      expect { described_class.phonemize('manger', hyphens: :bogus) }.to raise_error(ArgumentError, /hyphens/)
     end
 
     it 'rejects a nil or empty language instead of using espeak-ng’s default voice' do

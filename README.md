@@ -103,6 +103,7 @@ Phonemizer.phonemize(
   word_sep:        " ",        # separator between words in one utterance
   strip_stress:    true,       # remove stress marks and liaison hyphens
   language_switch: :remove,    # :remove or :keep, for inline (fr)/(en) tags
+  hyphens:         :split,     # :split or :join, for compounds (see Hyphens)
   workers:         nil         # accepted for drop-in compatibility, IGNORED:
                                # espeak calls are serialized internally
                                # (see Thread Safety)
@@ -123,7 +124,7 @@ Phonemizer.phonemize("le célèbre Schwarzenegger", language: "fr-fr", language_
 # => "lə selɛbʁ (en)ʃwɔːzənɛɡə(fr)"
 ```
 
-Bad options raise `ArgumentError`: an empty or `nil` `language` (espeak-ng would silently use its default voice), a `language_switch` other than `:remove` or `:keep`. `nil` separators count as empty ones, and a Symbol language as its name.
+Bad options raise `ArgumentError`: an empty or `nil` `language` (espeak-ng would silently use its default voice), a `language_switch` other than `:remove` or `:keep`, a `hyphens` other than `:split` or `:join`. `nil` separators count as empty ones, and a Symbol language as its name.
 
 
 Text encoding
@@ -162,6 +163,7 @@ phonemize_ffi --help
 #     -w, --word-sep SEP            separator between words (default: space)
 #     -s, --[no-]strip-stress       strip stress marks and liaison hyphens (default: yes)
 #     -k, --keep-language-switch    keep inline (en)/(fr) language tags (default: remove)
+#         --join-hyphens            read a compound as one word (default: its parts apart)
 #     -f, --file PATH               phonemize PATH line by line
 #     -v, --version                 show version
 #     -h, --help                    show this help
@@ -191,6 +193,24 @@ Apostrophes are kept inside the word on purpose, so elisions stay intact and lia
 Phonemizer.phonemize("aujourd'hui", language: "fr-fr")
 # => "oʒuʁdyi"
 ```
+
+The marks of a number are read with it: a decimal point or comma, `%` and `$` after a number, `$` before one. Elsewhere they are punctuation, like all other symbols (`=`, `&`, `#`…), a range (`1914-1918`) or a time (`10:30`). A list of numbers without spaces (`1,2,3`) is read as a decimal.
+
+```ruby
+Phonemizer.phonemize("3,14 (ou 12 %)", language: "fr-fr")
+# => "tʁwa viʁɡyl katɔʁz (u duz puʁsɑ̃)"
+```
+
+### Hyphens
+
+By default the parts of a compound are transcribed apart, and the hyphen is kept. With `hyphens: :join`, a hyphen between two letters stays in the word, which espeak-ng reads whole:
+
+```ruby
+Phonemizer.phonemize("peut-être", language: "fr-fr")                  # => "pø-ɛtʁ"
+Phonemizer.phonemize("peut-être", language: "fr-fr", hyphens: :join)  # => "pøtɛtʁ"
+```
+
+A hyphen after `s`, `x` or `z` and before a vowel or an `h` is always a cut, so that « arcs-en-ciel » gets no false liaison (`aʁkzɑ̃sjɛl`). The other side of it: « États-Unis » or « dix-huit » do not get theirs. Write a space instead of the hyphen where there is a liaison.
 
 
 Caching

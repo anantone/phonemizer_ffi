@@ -68,11 +68,32 @@ module Phonemizer
   # (en) / (fr) / (pt-br); the pattern covers any tag espeak may emit.
   LANG_SWITCH = /\((?:[a-z]{2,3}(?:-[a-z0-9]+)*)\)/
 
+  # Marks of a number, which espeak-ng reads with it: a decimal point or
+  # comma (3,14), % and $ after a number, spaced or not (12 %), $ before one
+  # ($5). Elsewhere they are punctuation. The other symbols (=, <, #…) always
+  # are: espeak-ng skips some of them without a word.
+  NUMBER_MARK = /(?<=\d)[.,](?=\d)|(?<=\d|\d[ \u00A0\u202F])[%$]|\$(?=\d)/
+
+  # Hyphens that stay in the word with hyphens: :join, those between two
+  # letters (peut-être -> pøtɛtʁ). Except after s, x or z before a vowel or an
+  # h: espeak-ng would make a liaison there, wrong after a noun (arcs-en-ciel
+  # -> aʁkzɑ̃sjɛl). The scansion gem relies on it: it leaves a hyphen there to
+  # mean "no liaison", and writes a space where there is one (États Unis).
+  WORD_HYPHEN = /(?<=[\p{L}\p{M}])-(?=\p{L})(?!(?<=[sxzSXZ]-)(?i:[aeiouyhàâäéèêëîïôöùûüœæ]))/
+
   # Characters espeak would try to pronounce; we split them out instead.
   # Apostrophes are EXCLUDED on purpose: they must stay inside the word they
   # elide (aujourd'hui, l'instar). Cutting them would transcribe the two
   # halves separately and lose the liaison consonants (oʒuʁdɥi -> oʒuʁ + yi).
-  PUNCT = /([[:punct:]&&[^'’‘]]+)/
+  # Marks of a number (NUMBER_MARK) stay with it too.
+  MARK = /[[:punct:]&&[^'’‘]]/
+  PUNCT = /((?:(?!#{NUMBER_MARK})#{MARK})+)/
+  PUNCT_JOIN = /((?:(?!#{NUMBER_MARK}|#{WORD_HYPHEN})#{MARK})+)/
+
+  # A part cut out by PUNCT, as opposed to a piece that keeps a mark (3,14).
+  ONLY_PUNCT = /\A#{MARK}+\z/
+
+  HYPHEN_MODES = %i[split join].freeze
 
   # Transcription cache keyed on [piece, language, phonememode] -> raw IPA.
   # This is the expensive part (the FFI call). Post-processing (stress
@@ -191,25 +212,28 @@ module Phonemizer
   #   word_sep:        joins multi-word utterances,  default " "
   #   strip_stress:    remove ˈ ˌ from the output,   default true
   #   language_switch: :remove (default) or :keep
+  #   hyphens:         :split (default) transcribes the parts of a compound
+  #                    apart, :join as one word (see WORD_HYPHEN)
   #   workers:         accepted, ignored (API compatibility)
   #
-  # Raises ArgumentError for an empty language, an unknown language_switch,
-  # text that is not UTF-8 or holds a NUL byte; Phonemizer::Error when
+  # Raises ArgumentError for an empty language, an unknown language_switch
+  # or hyphens, text that is not UTF-8 or holds a NUL byte; Phonemizer::Error when
   # espeak-ng fails (e.g. unknown voice).
   def phonemize(words, language: DEFAULT_LANGUAGE, phone_sep: '',
                 word_sep: ' ', strip_stress: true, language_switch: :remove,
-                workers: nil) # rubocop:disable Lint/UnusedMethodArgument
+                hyphens: :split, workers: nil) # rubocop:disable Lint/UnusedMethodArgument
     validate_language_switch!(language_switch)
+    validate_hyphens!(hyphens)
     language = voice(language)
     phone_sep = phone_sep.to_s
     word_sep = word_sep.to_s
 
     if words.is_a?(Array)
       phonemize_batch(words, language:, phone_sep:, word_sep:,
-                             strip_stress:, language_switch:)
+                             strip_stress:, language_switch:, hyphens:)
     else
       phonemize_batch([words], language:, phone_sep:, word_sep:,
-                               strip_stress:, language_switch:).first
+                               strip_stress:, language_switch:, hyphens:).first
     end
   end
 
@@ -246,12 +270,12 @@ module Phonemizer
   # transcribe every unique clean piece once (cache-backed), then stitch
   # each word back together from a batch-local piece -> IPA map.
   def phonemize_batch(words, language:, phone_sep:, word_sep:,
-                      strip_stress:, language_switch:)
+                      strip_stress:, language_switch:, hyphens:)
     words = words.map { |w| utf8(w) }
-    chunks_by_word = words.uniq.to_h { |w| [w, split_punctuation(w)] }
+    chunks_by_word = words.uniq.to_h { |w| [w, split_punctuation(w, hyphens)] }
     # Pieces are transcribed stripped: the whitespace around a piece (the
     # space in "hello, world") comes back as word_sep in #stitch.
-    pieces = chunks_by_word.values.flatten.grep_v(PUNCT).map(&:strip).reject(&:empty?).uniq
+    pieces = chunks_by_word.values.flatten.grep_v(ONLY_PUNCT).map(&:strip).reject(&:empty?).uniq
     ipa_map = transcribe_pieces(pieces, language, LibEspeak.phonememode(phone_sep))
 
     words.map do |w|
@@ -292,8 +316,9 @@ module Phonemizer
   # utterance -> [piece, punct, piece, punct, ...]. The whitespace around
   # the whole utterance is dropped; the whitespace next to punctuation stays
   # in the pieces, for #stitch.
-  def split_punctuation(word)
-    word.strip.split(PUNCT).reject(&:empty?)
+  # hyphens: :join keeps those of WORD_HYPHEN in the pieces.
+  def split_punctuation(word, hyphens = :split)
+    word.strip.split(hyphens == :join ? PUNCT_JOIN : PUNCT).reject(&:empty?)
   end
 
   # Reassemble one utterance from its pre-split chunks, using ipa_map
@@ -302,7 +327,7 @@ module Phonemizer
   def stitch(parts, ipa_map, phone_sep:, word_sep:, strip_stress:,
              language_switch:)
     parts.map do |part|
-      next part if PUNCT.match?(part) # punctuation: verbatim
+      next part if ONLY_PUNCT.match?(part) # punctuation: verbatim
 
       core = part.strip
       next word_sep if core.empty? # whitespace between two punctuation runs
@@ -430,6 +455,12 @@ module Phonemizer
     raise ArgumentError, "language must name an espeak-ng voice, got #{language.inspect}"
   end
 
+  def validate_hyphens!(hyphens)
+    return if HYPHEN_MODES.include?(hyphens)
+
+    raise ArgumentError, "hyphens must be :split or :join, got #{hyphens.inspect}"
+  end
+
   def validate_language_switch!(language_switch)
     return if LANGUAGE_SWITCH_MODES.include?(language_switch)
 
@@ -509,6 +540,8 @@ module Phonemizer
            'strip stress marks and liaison hyphens (default: yes)') { |v| options[:strip_stress] = v }
       o.on('-k', '--keep-language-switch',
            'keep inline (en)/(fr) language tags (default: remove)') { options[:language_switch] = :keep }
+      o.on('--join-hyphens',
+           'read a compound as one word (default: its parts apart)') { options[:hyphens] = :join }
       o.on('-f', '--file PATH', 'phonemize PATH line by line', &on_file)
       o.on('-v', '--version', 'show version') do
         puts VERSION
@@ -527,8 +560,10 @@ module Phonemizer
   private_class_method :phonemize_batch, :transcribe_pieces, :split_punctuation,
                        :stitch, :post_process, :join_phones,
                        :select_voice, :with_voice, :transcribe_piece,
-                       :utf8, :voice, :validate_language_switch!, :cli_input, :cli_batch, :cli_parser
-  private_constant :LANG_SWITCH, :PUNCT, :LANGUAGE_SWITCH_MODES, :IPA_CACHE, :MAX_CLAUSES, :ESPEAK_LOCK,
+                       :utf8, :voice, :validate_language_switch!, :validate_hyphens!,
+                       :cli_input, :cli_batch, :cli_parser
+  private_constant :LANG_SWITCH, :NUMBER_MARK, :WORD_HYPHEN, :MARK, :PUNCT, :PUNCT_JOIN, :ONLY_PUNCT,
+                   :HYPHEN_MODES, :LANGUAGE_SWITCH_MODES, :IPA_CACHE, :MAX_CLAUSES, :ESPEAK_LOCK,
                    :LibEspeak
 end
 

@@ -66,6 +66,28 @@ RSpec.describe 'Phonemizer FFI integration', skip: !ffi_backend_available? &&
       expect(result).not_to include(' ')
     end
 
+    it 'has the marks of a number read with it' do
+      expect(Phonemizer.phonemize('3,14', language: 'fr-fr')).to eq('tʁwa viʁɡyl katɔʁz')
+      expect(Phonemizer.phonemize('(ou 12 %).', language: 'fr-fr')).to eq('(u duz puʁsɑ̃).')
+      expect(Phonemizer.phonemize('5 $', language: 'fr-fr')).to eq('sɛ̃k dɔlaʁ')
+    end
+
+    it 'reads compounds as one word with hyphens: :join, their parts apart otherwise' do
+      words = %w[peut-être dit-il vingt-deux]
+      expect(Phonemizer.phonemize(words, language: 'fr-fr')).to eq(%w[pø-ɛtʁ di-il vɛ̃-dø])
+      expect(Phonemizer.phonemize(words, language: 'fr-fr', hyphens: :join)).to eq(%w[pøtɛtʁ ditil vɛ̃tdø])
+    end
+
+    it 'makes no false liaison in a compound with hyphens: :join (arcs-en-ciel)' do
+      words = %w[arcs-en-ciel porcs-épics guets-apens nez-à-nez Jules-Antoine]
+      expect(Phonemizer.phonemize(words, language: 'fr-fr', hyphens: :join).join(' ')).not_to include('z')
+    end
+
+    it 'keeps a compound whole with phone_sep too' do
+      expect(Phonemizer.phonemize('state-of-the-art', phone_sep: '|', hyphens: :join))
+        .to eq('s|t|eɪ|ɾ|ʌ|v|ð|ɪ|ɑːɹ|t')
+    end
+
     it 'performs the liaison in a multi-word utterance (les amis)' do
       # espeak-ng emits "le-z amˈi": the final s of "les" is pronounced [z]
       # before the vowel of "amis". The liaison consonant must survive;
