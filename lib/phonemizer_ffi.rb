@@ -79,7 +79,9 @@ module Phonemizer
   # h: espeak-ng would make a liaison there, wrong after a noun (arcs-en-ciel
   # -> aʁkzɑ̃sjɛl). The scansion gem relies on it: it leaves a hyphen there to
   # mean "no liaison", and writes a space where there is one (États Unis).
-  WORD_HYPHEN = /(?<=[\p{L}\p{M}])-(?=\p{L})(?!(?<=[sxzSXZ]-)(?i:[aeiouyhàâäéèêëîïôöùûüœæ]))/
+  # (Capitals listed: up to Ruby 3.4, (?i:) misses the accented ones here.)
+  VOWEL_OR_H = 'aeiouyhàâäéèêëîïôöùûüœæAEIOUYHÀÂÄÉÈÊËÎÏÔÖÙÛÜŒÆ'
+  WORD_HYPHEN = /(?<=[\p{L}\p{M}])-(?=\p{L})(?!(?<=[sxzSXZ]-)[#{VOWEL_OR_H}])/
 
   # Characters espeak would try to pronounce; we split them out instead.
   # Apostrophes are EXCLUDED on purpose: they must stay inside the word they
@@ -562,7 +564,7 @@ module Phonemizer
                        :select_voice, :with_voice, :transcribe_piece,
                        :utf8, :voice, :validate_language_switch!, :validate_hyphens!,
                        :cli_input, :cli_batch, :cli_parser
-  private_constant :LANG_SWITCH, :NUMBER_MARK, :WORD_HYPHEN, :MARK, :PUNCT, :PUNCT_JOIN, :ONLY_PUNCT,
+  private_constant :LANG_SWITCH, :NUMBER_MARK, :VOWEL_OR_H, :WORD_HYPHEN, :MARK, :PUNCT, :PUNCT_JOIN, :ONLY_PUNCT,
                    :HYPHEN_MODES, :LANGUAGE_SWITCH_MODES, :IPA_CACHE, :MAX_CLAUSES, :ESPEAK_LOCK,
                    :LibEspeak
 end
